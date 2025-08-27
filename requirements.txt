@@ -1,0 +1,6 @@
+docx==0.2.4
+openai==1.102.0
+pandas==2.3.2
+python_docx==1.2.0
+streamlit==1.45.1
+supabase==2.18.1

@@ -25,7 +25,7 @@
    - `upload_to_vector_store()` - Uploads generated markdown to main vector store
    - Uses OpenAI's vector store API for seamless integration
    - Proper error handling and status reporting
-   - Integrates with existing RAG system (Vector Store ID: `vs_qUspcB7VllWXM4z7aAEdIK9L`)
+   - Integrates with existing RAG system (Vector Store ID: `vs_68ae87ecc2b48191b4c69f18f0045482`)
 
 5. **🆕 DEDICATED ASSISTANT CREATION PER FILE**
    - `create_assistant_with_excel()` - Creates a NEW Assistant for each uploaded file

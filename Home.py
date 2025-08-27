@@ -9,8 +9,8 @@ import tempfile
 # Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-# Vector Store ID for main RAG system (replace with your actual vector store ID)
-VECTOR_STORE_ID = 'vs_qUspcB7VllWXM4z7aAEdIK9L'
+# Vector Store ID for main RAG system (updated)
+VECTOR_STORE_ID = 'vs_68ae87ecc2b48191b4c69f18f0045482'
 
 # AccuBid standard sheet mappings
 ACCUBID_SHEET_MAPPINGS = {

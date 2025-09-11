@@ -1,19 +1,35 @@
 """
-DDMacBot Chat Page - Simplified Implementation
+DDMacBot Chat Page - Template-Based Proposal Export
 
-This page follows the aceofSpades minimal chat pattern with only essential features:
+This page provides:
 1. Thread management (create, select, delete)
 2. File upload to vector store
 3. Simple chat interface with OpenAI Assistant
+4. Template-based DDMac proposal generation
 
-Commented out features (following aceofSpades approach):
-- Chat settings (temperature, max_tokens)
-- Quick prompts
-- Export functionality  
-- Tools button
-- File context selection
-- Complex CSS styling
-- Thread message tracking
+TEMPLATE SETUP:
+To enable proposal export, you need to:
+1. Create a .docx template file containing the placeholders
+2. Set the TEMPLATE_PATH variable to point to your template file
+3. The template should contain these placeholders:
+   - TO_PLACE_HOLDER
+   - ATTN_PLACE_HOLDER
+   - PROJECT_PLACE_HOLDER
+   - DATE_PLACE_HOLDER
+   - BASIS_1_PLACE_HOLDER, BASIS_2_PLACE_HOLDER, BASIS_3_PLACE_HOLDER
+   - COSTNAME_1_PLACE_HOLDER, COSTVALUE_1_PLACE_HOLDER
+   - COSTNAME_2_PLACE_HOLDER, COSTVALUE_2_PLACE_HOLDER
+   - COSTTOTAL_PLACE_HOLDER
+   - NOT_INCLUDED_1_PLACE_HOLDER, NOT_INCLUDED_2_PLACE_HOLDER, NOT_INCLUDED_3_PLACE_HOLDER
+   - QUALIFICATIONS_1, QUALIFICATIONS_2
+
+PROPOSAL GENERATION PROCESS:
+1. User has conversation about project requirements
+2. AI extracts relevant information from conversation
+3. AI searches vector store for similar proposal data
+4. AI returns structured dictionary with placeholder values
+5. Template placeholders are replaced with extracted values
+6. User downloads completed proposal document
 
 The chat integrates with the main workflow by using the project's dedicated assistant
 when available (from Home.py processing), otherwise falls back to default assistant.
@@ -21,6 +37,8 @@ when available (from Home.py processing), otherwise falls back to default assist
 
 import streamlit as st
 import os
+import ast
+import re
 from datetime import datetime
 from openai import OpenAI
 import tempfile
@@ -97,6 +115,73 @@ except Exception as e:
 # Create upload directory
 UPLOAD_FOLDER = os.path.join(os.getcwd(), "temp")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+# Placeholders for DDMac proposal template
+PLACEHOLDERS = [
+    'TO_PLACE_HOLDER',
+    'ATTN_PLACE_HOLDER',
+    'PROJECT_PLACE_HOLDER',
+    'DATE_PLACE_HOLDER',
+    'BASIS_1_PLACE_HOLDER',
+    'BASIS_2_PLACE_HOLDER',
+    'BASIS_3_PLACE_HOLDER',
+    'COSTNAME_1_PLACE_HOLDER',
+    'COSTVALUE_1_PLACE_HOLDER',
+    'COSTNAME_2_PLACE_HOLDER',
+    'COSTVALUE_2_PLACE_HOLDER',
+    'COSTTOTAL_PLACE_HOLDER',
+    'NOT_INCLUDED_1_PLACE_HOLDER',
+    'NOT_INCLUDED_2_PLACE_HOLDER',
+    'NOT_INCLUDED_3_PLACE_HOLDER',
+    'QUALIFICATIONS_1',
+    'QUALIFICATIONS_2'
+]
+
+# Path to DDMac proposal template (to be configured manually)
+TEMPLATE_PATH = "./resources/prompts/DDMAC_PROP_TEMPLATE.docx"
+
+def update_template_path(new_path):
+    """Helper function to update template path (for manual configuration)"""
+    global TEMPLATE_PATH
+    if new_path and os.path.exists(new_path):
+        TEMPLATE_PATH = new_path
+        return True
+    return False
+
+def validate_template(template_path):
+    """Validate that template contains all required placeholders"""
+    if not _DOCX_AVAILABLE:
+        return False, "python-docx not available"
+    
+    if not template_path or not os.path.exists(template_path):
+        return False, "Template file not found"
+    
+    try:
+        doc = Document(template_path)
+        
+        # Extract all text from document
+        full_text = ""
+        for paragraph in doc.paragraphs:
+            full_text += paragraph.text + " "
+        
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    full_text += cell.text + " "
+        
+        # Check for missing placeholders
+        missing_placeholders = []
+        for placeholder in PLACEHOLDERS:
+            if placeholder not in full_text:
+                missing_placeholders.append(placeholder)
+        
+        if missing_placeholders:
+            return False, f"Missing placeholders: {', '.join(missing_placeholders)}"
+        
+        return True, "Template validated successfully"
+        
+    except Exception as e:
+        return False, f"Error validating template: {str(e)}"
 
 def get_client():
     """Get or create OpenAI client"""
@@ -476,109 +561,185 @@ def load_thread_messages(thread_id):
         st.error(f"Failed to load messages: {e}")
         st.session_state.messages = []
 
-def export_assistant_messages_to_docx(messages_texts):
-    """Export selected assistant messages to DOCX (returns (bio, filename) or (None, reason))."""
-    if not _DOCX_AVAILABLE:
-        return None, "python-docx not installed. Add python-docx to requirements."
-    if not messages_texts:
-        return None, "No messages selected"
-    import re as _re
-    inline_pattern = _re.compile(r'\*\*(.+?)\*\*|(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)')
+def extract_placeholder_values_from_thread():
+    """Extract values for placeholders from current thread using AI assistant."""
     try:
-        doc = Document()
-        doc.core_properties.title = f"DDMac Assistant Responses {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-        doc.add_heading('DDMac Assistant Responses', level=1)
-        if st.session_state.get('current_thread_name'):
-            meta_p = doc.add_paragraph()
-            meta_p.add_run("Thread: ").bold = True
-            meta_p.add_run(st.session_state.current_thread_name)
-            ts_p = doc.add_paragraph()
-            ts_p.add_run("Exported: ").bold = True
-            ts_p.add_run(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-            doc.add_paragraph('')
+        if not st.session_state.current_thread_id:
+            return None, "No active thread selected"
+        
+        client = get_client()
+        if not client:
+            return None, "OpenAI client not available"
+        
+        # Get full conversation history
+        thread_id = st.session_state.current_thread_id
+        thread_messages = st.session_state.messages
+        
+        # Compile conversation history
+        conversation_text = ""
+        for msg in thread_messages:
+            conversation_text += f"{msg['role'].upper()}: {msg['content']}\n\n"
+        
+        # Create extraction prompt
+        extraction_prompt = f"""
+You are a data extraction assistant. Your task is to extract information from the conversation history and return ONLY a Python dictionary with specific placeholder values.
 
-        def render_block(text, heading=None):
-            lines = text.splitlines()
-            in_code = False
-            code_buf = []
-            def flush_code():
-                nonlocal in_code, code_buf
-                if code_buf:
-                    p = doc.add_paragraph()
-                    r = p.add_run('\n'.join(code_buf))
-                    r.font.name = 'Courier New'
-                in_code = False
-                code_buf = []
-            def add_md_paragraph(t, list_type=None):
-                p = doc.add_paragraph()
-                if list_type == 'bullet':
-                    p.style = 'List Bullet'
-                elif list_type == 'number':
-                    p.style = 'List Number'
-                pos = 0
-                tokens = []
-                for m in inline_pattern.finditer(t):
-                    if m.start() > pos:
-                        tokens.append(('text', t[pos:m.start()]))
-                    if m.group(1):
-                        tokens.append(('bold', m.group(1)))
-                    else:
-                        tokens.append(('italic', m.group(2)))
-                    pos = m.end()
-                if pos < len(t):
-                    tokens.append(('text', t[pos:]))
-                if not tokens:
-                    tokens = [('text', t)]
-                for kind, val in tokens:
-                    run = p.add_run(val)
-                    if kind == 'bold':
-                        run.bold = True
-                    elif kind == 'italic':
-                        run.italic = True
-            if heading:
-                doc.add_heading(heading, level=2)
-            for raw_line in lines:
-                line = raw_line.rstrip('\n')
-                stripped = line.strip()
-                if stripped.startswith('```'):
-                    if in_code: flush_code()
-                    else:
-                        in_code = True
-                        code_buf = []
-                    continue
-                if in_code:
-                    code_buf.append(line)
-                    continue
-                if stripped.startswith('#'):
-                    level = len(stripped) - len(stripped.lstrip('#'))
-                    title = stripped[level:].strip()
-                    doc.add_heading(title if title else ' ', level=min(level, 4))
-                    continue
-                if stripped == '':
-                    doc.add_paragraph('')
-                    continue
-                if _re.match(r'^[-*]\s+', stripped):
-                    add_md_paragraph(_re.sub(r'^[-*]\s+', '', stripped), list_type='bullet')
-                    continue
-                if _re.match(r'^\d+\.\s+', stripped):
-                    add_md_paragraph(_re.sub(r'^\d+\.\s+', '', stripped), list_type='number')
-                    continue
-                add_md_paragraph(line)
-            if in_code: flush_code()
-        multi = len(messages_texts) > 1
-        for i, msg in enumerate(messages_texts, start=1):
-            heading = f"Response {i}" if multi else None
-            render_block(msg, heading=heading)
-            if multi and i < len(messages_texts):
-                sep = doc.add_paragraph()
-                sep_run = sep.add_run('―' * 40)
-                sep_run.bold = True
-        bio = io.BytesIO(); doc.save(bio); bio.seek(0)
-        return bio, f"ddmac_assistant_responses_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+CONVERSATION HISTORY:
+{conversation_text}
+
+REQUIRED OUTPUT FORMAT:
+You must return ONLY a Python dictionary in this exact format with these exact keys. Do not include any other text, explanations, or formatting.
+
+{{
+    "TO_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "ATTN_PLACE_HOLDER": "extracted_value_or_empty_string", 
+    "PROJECT_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "DATE_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "BASIS_1_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "BASIS_2_PLACE_HOLDER": "extracted_value_or_empty_string", 
+    "BASIS_3_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "COSTNAME_1_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "COSTVALUE_1_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "COSTNAME_2_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "COSTVALUE_2_PLACE_HOLDER": "extracted_value_or_empty_string", 
+    "COSTTOTAL_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "NOT_INCLUDED_1_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "NOT_INCLUDED_2_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "NOT_INCLUDED_3_PLACE_HOLDER": "extracted_value_or_empty_string",
+    "QUALIFICATIONS_1": "extracted_value_or_empty_string",
+    "QUALIFICATIONS_2": "extracted_value_or_empty_string"
+}}
+
+EXTRACTION RULES:
+1. First look for information directly provided by the user in the conversation. Understand how all these place holders are used in other such proposals.
+2. If not found directly, use your knowledge base and vector store to find similar information from comparable proposals
+3. Use your knowledge of electrical/construction proposals to provide reasonable defaults
+4. If no relevant information can be found, use an empty string ""
+5. For DATE_PLACE_HOLDER, use today's date if not specified: {datetime.now().strftime('%B %d, %Y')}
+6. Return ONLY the dictionary, no additional text or explanation
+"""
+
+        # Create a temporary thread for extraction to avoid polluting the main thread
+        extraction_thread = client.beta.threads.create()
+        
+        # Send extraction request
+        client.beta.threads.messages.create(
+            thread_id=extraction_thread.id,
+            role="user", 
+            content=extraction_prompt
+        )
+        
+        # Run with main assistant
+        run = client.beta.threads.runs.create_and_poll(
+            thread_id=extraction_thread.id,
+            assistant_id=MAIN_ASSISTANT_ID
+        )
+        
+        # Get response
+        messages = client.beta.threads.messages.list(thread_id=extraction_thread.id)
+        if messages.data:
+            response = messages.data[0].content[0].text.value
+            
+            # Clean up extraction thread
+            try:
+                client.beta.threads.delete(extraction_thread.id)
+            except:
+                pass
+            
+            # Parse the dictionary response
+            import ast
+            try:
+                placeholder_dict = ast.literal_eval(response.strip())
+                return placeholder_dict, None
+            except:
+                # If parsing fails, try to extract the dictionary from the response
+                import re
+                dict_match = re.search(r'\{.*\}', response, re.DOTALL)
+                if dict_match:
+                    try:
+                        placeholder_dict = ast.literal_eval(dict_match.group())
+                        return placeholder_dict, None
+                    except:
+                        pass
+                return None, "Failed to parse AI response into dictionary format"
+        
+        return None, "No response from AI assistant"
+        
     except Exception as e:
-        return None, f"Export error: {e}"
+        return None, f"Error extracting placeholder values: {str(e)}"
 
-    # (Stray except block removed)
+def replace_placeholders_in_template(placeholder_dict, template_path):
+    """Replace placeholders in template document with extracted values."""
+    if not _DOCX_AVAILABLE:
+        return None, "python-docx not installed"
+    
+    if not template_path or not os.path.exists(template_path):
+        return None, "Template file not found"
+    
+    try:
+        # Load template document
+        doc = Document(template_path)
+        
+        # Replace placeholders in paragraphs
+        for paragraph in doc.paragraphs:
+            for placeholder in PLACEHOLDERS:
+                if placeholder in paragraph.text:
+                    placeholder_value = placeholder_dict.get(placeholder, "")
+                    paragraph.text = paragraph.text.replace(placeholder, placeholder_value)
+        
+        # Replace placeholders in tables
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    for placeholder in PLACEHOLDERS:
+                        if placeholder in cell.text:
+                            placeholder_value = placeholder_dict.get(placeholder, "")
+                            cell.text = cell.text.replace(placeholder, placeholder_value)
+        
+        # Save to BytesIO
+        output = io.BytesIO()
+        doc.save(output)
+        output.seek(0)
+        
+        return output, None
+        
+    except Exception as e:
+        return None, f"Error processing template: {str(e)}"
+
+def export_ddmac_proposal():
+    """Export DDMac proposal using template and AI-extracted values."""
+    if not TEMPLATE_PATH:
+        return None, "Template path not configured. Please add template file path."
+    
+    # Extract placeholder values from conversation
+    with st.spinner("Extracting proposal information from conversation..."):
+        placeholder_dict, error = extract_placeholder_values_from_thread()
+    
+    if error:
+        return None, error
+    
+    if not placeholder_dict:
+        return None, "Failed to extract proposal information"
+    
+    # Replace placeholders in template
+    with st.spinner("Generating proposal document..."):
+        doc_output, error = replace_placeholders_in_template(placeholder_dict, TEMPLATE_PATH)
+    
+    if error:
+        return None, error
+    
+    if not doc_output:
+        return None, "Failed to generate proposal document"
+    
+    # Generate filename
+    project_name = placeholder_dict.get('PROJECT_PLACE_HOLDER', 'proposal')
+    project_name = "".join(c for c in project_name if c.isalnum() or c in (' ', '-', '_')).strip()
+    if not project_name:
+        project_name = "proposal"
+    
+    filename = f"ddmac_proposal_{project_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+    
+    return doc_output, filename
 
 def ask_question(question, thread_id):
     """Send question to assistant and get response"""
@@ -661,8 +822,7 @@ def extract_technical_knowledge(chat_history, thread_name):
         extraction_thread = client.beta.threads.create()
         extraction_prompt = f"""
 Analyze the following conversation and extract:
-1. Technical terms, domain concepts, and estimation / AccuBid related definitions explicitly clarified.
-2. USER-SPECIFIED INSTRUCTIONS or TRIGGERS where the user tells the bot to remember preferences or behaviors (e.g., "When I say X do Y", "Remember that...", "In future, always...", "Treat 'FEEDER' as ..."). These are operational instructions, not definitions.
+1. USER-SPECIFIED INSTRUCTIONS or TRIGGERS where the user tells the bot to remember preferences or behaviors (e.g., "When I say X do Y", "Remember that...", "In future, always...", "Treat 'FEEDER' as ..."). These are operational instructions, not definitions.
 
 STRICT RULES:
 - Only include items actually mentioned / defined here.
@@ -760,7 +920,7 @@ get_main_assistant()
 
 # Sidebar
 with st.sidebar:
-    st.header("�️ Model & Threads")
+    st.header(" Model & Threads")
     # Model Governance
     current_model = st.session_state.get('current_model')
     model_choice = st.selectbox("Assistant Model", MODEL_OPTIONS, index=MODEL_OPTIONS.index(current_model) if current_model in MODEL_OPTIONS else 0)
@@ -780,6 +940,24 @@ with st.sidebar:
                 except Exception as e:
                     st.error(f"Update failed: {e}")
     st.caption(f"Current model: {st.session_state.get('current_model') or 'unknown'}")
+
+    # Template Configuration
+    st.markdown("---")
+    st.subheader("📋 Template Configuration")
+    if TEMPLATE_PATH and os.path.exists(TEMPLATE_PATH):
+        st.success(f"✅ Template found: {os.path.basename(TEMPLATE_PATH)}")
+        
+        # Validate template
+        is_valid, validation_msg = validate_template(TEMPLATE_PATH)
+        if is_valid:
+            st.success(f"✅ {validation_msg}")
+        else:
+            st.error(f"❌ {validation_msg}")
+    else:
+        st.warning("⚠️ Template not configured")
+        st.caption("Add template path in TEMPLATE_PATH variable")
+        if st.button("📖 View Setup Instructions"):
+            st.info("Check template_example.md in the DDMacBot folder for setup instructions")
 
     st.subheader("Conversation Threads")
     new_thread_name = st.text_input("New Thread Name (optional)")
@@ -850,38 +1028,27 @@ with st.sidebar:
 
     # Export Messages
     st.markdown("---")
-    st.subheader("📤 Export Assistant Messages")
-    assistant_msgs_all = [m['content'] for m in st.session_state.get('messages', []) if m.get('role') == 'assistant']
-    if assistant_msgs_all:
-        max_count = len(assistant_msgs_all)
-        default_n = min(3, max_count)
-        n = st.number_input("Recent assistant messages to consider", min_value=1, max_value=max_count, value=default_n, step=1)
-        recent_slice = assistant_msgs_all[-n:]
-        # Newest first display
-        selected_flags = []
-        for idx, msg in enumerate(reversed(recent_slice)):
-            chrono_index = n - idx  # oldest=1
-            key = f"export_select_{chrono_index}_{len(msg)}"
-            checked = st.checkbox(f"Include Response {chrono_index}", value=True, key=key)
-            with st.expander(f"Preview Response {chrono_index}"):
-                st.write(msg)
-            selected_flags.append((chrono_index, checked))
-        # Rebuild chronological list based on selections
-        selected_texts = []
-        for i, msg in enumerate(recent_slice):  # oldest->newest
-            chrono_label = i + 1
-            key_prefix = f"export_select_{chrono_label}_"
-            matched = [k for k in st.session_state.keys() if k.startswith(key_prefix)]
-            if matched and st.session_state[matched[0]]:
-                selected_texts.append(msg)
-        if st.button("Generate DOCX", use_container_width=True):
-            bio, fname = export_assistant_messages_to_docx(selected_texts)
-            if bio:
-                st.download_button("Download DOCX", data=bio, file_name=fname, mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    st.subheader("📤 Export DDMac Proposal")
+    if st.session_state.current_thread_id and len([m for m in st.session_state.messages if m['role'] == 'assistant']) > 0:
+        st.caption("Generate a DDMac proposal document using conversation data")
+        if st.button("Generate DDMac Proposal", use_container_width=True):
+            result = export_ddmac_proposal()
+            if isinstance(result, tuple) and len(result) == 2:
+                bio, fname = result
+                if bio:
+                    st.success("Proposal generated successfully!")
+                    st.download_button(
+                        "Download Proposal", 
+                        data=bio, 
+                        file_name=fname, 
+                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    )
+                else:
+                    st.error(f"Failed to generate proposal: {fname}")
             else:
-                st.error(fname)
+                st.error("Unexpected error during proposal generation")
     else:
-        st.caption("No assistant messages yet to export.")
+        st.caption("Start a conversation to generate proposals.")
 
 # Main chat interface
 if st.session_state.current_thread_id:
